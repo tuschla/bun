@@ -8,7 +8,8 @@ use super::changed_files::{
     PathUse, TextsOfFile, find_file_path_operands, find_list_iterated_by_read,
 };
 use super::made_requires::{
-    OwnRequire, StepsLeft, Text, UrlsHanded, find_imported_export, find_own_require,
+    OwnRequire, StepsLeft, Text, UrlsHanded, find_imported_export,
+    find_other_values_of_own_require, find_own_require, find_require_written_as,
     follow_settled_bindings, follow_to_own_require, holds_import_meta_require, is_nothing,
     may_be_modified, may_require_get_members, settled_symbol,
 };
@@ -33,8 +34,8 @@ use crate::fold::{
 };
 use crate::hir::{
     BinOp, Branches, CallId, ClassId, ExprFlags, ExprId, ExprKind, File, IdList,
-    ImportedFileChanger, MemberKey, MemberKind, NodeData, PropId, PropKey, PropKind, StmtKind,
-    UnOp, VarKind,
+    ImportedFileChanger, MemberKey, MemberKind, NodeData, OtherValues, PropId, PropKey, PropKind,
+    RequireOrigin, StmtKind, UnOp, VarKind,
 };
 use crate::util::{FxHashMap, FxHashSet, SharedSort};
 use bun_core::strings;
@@ -801,6 +802,23 @@ fn read_path_given_to_create_require(
     }
 }
 
+/// Whether the callee can be no other `require` than one of this file.
+fn is_call_of_own_require(inputs: &ScanInputs<'_, '_>, call: ExprId) -> bool {
+    let (hir, bound, decisions) = (inputs.hir, inputs.bound, inputs.decisions);
+    let Some(CallForm::Call { callee, .. }) = find_call_form(hir, call) else {
+        return false;
+    };
+    match find_require_written_as(hir, bound, decisions, callee, StepsLeft::ALL) {
+        Some((None, RequireOrigin::Made)) => true,
+        // Found also where it is only one side of a choice.
+        Some((None, RequireOrigin::OfFile)) => {
+            let others = find_other_values_of_own_require(hir, bound, Some(decisions), callee);
+            others != OtherValues::Any
+        }
+        _ => false,
+    }
+}
+
 fn find_path_to_resolve_from(
     inputs: &ScanInputs<'_, '_>,
     written_names: &WrittenNames,
@@ -1157,9 +1175,13 @@ pub(super) fn scan_calls(inputs: &ScanInputs<'_, '_>, sites: &mut Vec<ImportSite
             if let (true, false, ImportSpecifier::Constant(name)) =
                 (is_found_late, is_url_handed, site.specifier)
             {
+                // The call stays an ordinary call, which finds only files that something names. A require of this file leads to the one that is found from here.
+                // Any other require can lead elsewhere, so the name is a guess.
+                let is_guess = !matches!(site.kind, ImportSiteKind::Require(_))
+                    || !is_call_of_own_require(inputs, call);
                 alternatives
                     .names_from_data_files
-                    .push((name, argument, true));
+                    .push((name, argument, is_guess));
             }
             let starts_at_own_directory = decisions.is_path_from_own_directory(argument)
                 || alternatives.paths_from_own_directory.last() == Some(&argument);

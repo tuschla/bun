@@ -2131,7 +2131,7 @@ pub struct ExportedRequire {
 
 type WrittenRequire = (Option<Atom>, RequireOrigin);
 
-fn find_require_written_as(
+pub(super) fn find_require_written_as(
     hir: &File<'_>,
     bound: &Bound<'_>,
     decisions: &Decisions<'_>,

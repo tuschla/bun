@@ -41,3 +41,36 @@ test("the build follows a made require that a function answers with, and warns o
   expect({ stdout: compiled.stdout, exitCode: compiled.exitCode }).toEqual({ stdout: plain.stdout, exitCode: 0 });
   expect(plain.stdout).toStartWith("first second ");
 });
+
+// @opentelemetry/otlp-grpc-exporter-base requires gRPC like this and has an import() of it as well. Beside a package that loads by a name that nobody can read, like express, the call threw
+// and the build had said nothing.
+test("the file that such a call names is embedded beside a load by an unknown name, and where an import() has it as well", async () => {
+  const written = `
+    import { createRequire as __createRequire } from "node:module";
+    function __require() {
+    	const require = __createRequire(import.meta.url);
+    	__require = () => require;
+    	return require;
+    }`;
+  using dir = tempDir("aot-made-require-beside-unknown-name", {
+    "project/main.mjs": `
+      import { required } from "./chunk.mjs";
+      import { load } from "./unknown.mjs";
+      console.log(required(), (await import("./both.cjs")).default.name, typeof load);`,
+    "project/chunk.mjs": `${written}
+      export const required = () => [__require()("grpc").name, __require()("./both.cjs").name].join();`,
+    "project/unknown.mjs": `export const load = name => import(name);`,
+    "project/both.cjs": `exports.name = "both";`,
+    "project/node_modules/grpc/package.json": JSON.stringify({ name: "grpc", main: "lib/index.js" }),
+    "project/node_modules/grpc/lib/index.js": `exports.name = require("./name").name;`,
+    "project/node_modules/grpc/lib/name.js": `exports.name = "grpc";`,
+    "elsewhere/empty.txt": "",
+  });
+  const project = join(String(dir), "project");
+  const executable = join(String(dir), isWindows ? "program.exe" : "program");
+  const built = await run([bunExe(), "build", "--compile", "--aot", "main.mjs", "--outfile", executable], project);
+  expect(built.stderr).not.toContain("chunk.mjs");
+  expect(built.exitCode).toBe(0);
+  const compiled = await run([executable], join(String(dir), "elsewhere"), bunEnv);
+  expect(compiled).toMatchObject({ stdout: "grpc,both both function\n", stderr: "", exitCode: 0 });
+});
